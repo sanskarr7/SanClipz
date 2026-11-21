@@ -84,6 +84,90 @@ LAYOUTS = {"blur": "Full frame + blurred fill", "zoom": "Zoomed in + blurred fil
            "gameplay": "Gameplay fills the screen, facecam in the corner"}
 _FILLS = ("crop", "left", "right", "gameplay")      # layouts where the picture covers the whole frame
 
+REGION_TYPES = {"gameplay", "facecam", "speaker", "presentation", "screen", "custom"}
+REGION_COLOURS = {"gameplay": "#29b6f6", "facecam": "#ff5f7a", "speaker": "#ffd166",
+                  "presentation": "#a78bfa", "screen": "#50d890", "custom": "#f59e0b"}
+
+
+def clean_regions(regions, src_w, src_h):
+    """Validate independent source crops and normalized placements on the 9:16 canvas."""
+    import math
+    import re
+
+    if not isinstance(regions, list):
+        raise ValueError("Regions must be a list.")
+    if not isinstance(src_w, int) or not isinstance(src_h, int) or src_w < 1 or src_h < 1:
+        raise ValueError("The source video dimensions are not available yet.")
+    out, seen = [], set()
+    for item in regions:
+        if not isinstance(item, dict):
+            raise ValueError("Each region must be an object.")
+        rid = str(item.get("id") or "")[:40]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", rid) or rid in seen:
+            raise ValueError("Each region needs its own valid id.")
+        seen.add(rid)
+        kind = str(item.get("type") or "custom")
+        if kind not in REGION_TYPES:
+            kind = "custom"
+        name = re.sub(r"[\x00-\x1f\x7f]", "", str(item.get("name") or kind.title())).strip()[:80]
+        color = str(item.get("color") or REGION_COLOURS[kind])
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            color = REGION_COLOURS[kind]
+        source, output = item.get("source"), item.get("output")
+        if not isinstance(output, dict):
+            raise ValueError("Each region needs an output position.")
+        if source is None:
+            sx = sy = sw = sh = None
+        elif isinstance(source, dict):
+            try:
+                sx, sy, sw, sh = (int(round(float(source[k]))) for k in ("x", "y", "w", "h"))
+            except (KeyError, TypeError, ValueError, OverflowError):
+                raise ValueError("Region coordinates must be numbers.") from None
+            if sw < 1 or sh < 1 or sx < 0 or sy < 0 or sx + sw > src_w or sy + sh > src_h:
+                raise ValueError("A source selection must fit inside the original video frame.")
+        else:
+            raise ValueError("Each source selection must be a rectangle or empty.")
+        try:
+            ox, oy, ow, oh = (float(output[k]) for k in ("x", "y", "w", "h"))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise ValueError("Region coordinates must be numbers.") from None
+        if not all(math.isfinite(v) for v in (ox, oy, ow, oh)) or ow <= 0 or oh <= 0 or ox < 0 or oy < 0 or ox + ow > 1.000001 or oy + oh > 1.000001:
+            raise ValueError("Each output region must fit inside the vertical frame.")
+        out.append({"id": rid, "name": name or kind.title(), "type": kind, "color": color,
+                    "enabled": item.get("enabled") is not False,
+                    "visible": item.get("visible") is not False,
+                    "source": ({"x": sx, "y": sy, "w": sw, "h": sh} if source is not None else None),
+                    "output": {"x": ox, "y": oy, "w": ow, "h": oh}})
+    return out
+
+
+def _even(value, minimum=2):
+    return max(minimum, int(round(value / 2)) * 2)
+
+
+def region_filter(regions, src_w, src_h):
+    """Build the FFmpeg composition from the exact saved source crops and canvas placements."""
+    active = [r for r in clean_regions(regions, src_w, src_h) if r["enabled"] and r["source"]]
+    if not active:
+        raise ValueError("Enable at least one region before rendering in manual mode.")
+    labels = "".join(f"[r{i}]" for i in range(len(active)))
+    parts = [f"[0:v]fps={config.OUT_FPS},split={len(active)}{labels}",
+             f"color=c=black:size={W}x{H}:rate={config.OUT_FPS}[canvas0]"]
+    previous = "canvas0"
+    for i, region in enumerate(active):
+        s, o = region["source"], region["output"]
+        x, y = s["x"], s["y"]
+        cw, ch = min(s["w"], src_w - x), min(s["h"], src_h - y)
+        tw, th = _even(o["w"] * W), _even(o["h"] * H)
+        ox, oy = _even(o["x"] * W, 0), _even(o["y"] * H, 0)
+        ox, oy = min(ox, W - tw), min(oy, H - th)
+        dest = f"canvas{i + 1}" if i + 1 < len(active) else "v0"
+        parts.append(f"[r{i}]crop={cw}:{ch}:{x}:{y},scale={tw}:{th}:force_original_aspect_ratio=increase,"
+                     f"crop={tw}:{th},setsar=1[scaled{i}]")
+        parts.append(f"[{previous}][scaled{i}]overlay={ox}:{oy}:shortest=1[{dest}]")
+        previous = dest
+    return ";".join(parts) + ";"
+
 
 def _ts(t):
     t = max(0.0, t)
@@ -301,18 +385,21 @@ def render_clip(src: Path, out_dir: Path, name: str, clip: dict, words: list, sr
     try:
         # The title and description are also written into the file itself, for any place that reads them from it.
         meta = {"title": clip.get("title") or "", "description": clip.get("description") or "", "comment": clip.get("description") or ""}
-        return _render_in(work, src, out_dir, name, start, end, layout, fg_h, ass, face=face, meta=meta)
+        manual_filter = region_filter(clip.get("regions") or [], src_w, src_h) if clip.get("region_mode") == "manual" else None
+        return _render_in(work, src, out_dir, name, start, end, layout, fg_h, ass, face=face, meta=meta,
+                          custom_filter=manual_filter)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layout, fg_h, ass: str, face=None, meta=None) -> dict:
+def _render_in(work: Path, src: Path, out_dir: Path, name: str, start, end, layout, fg_h, ass: str, face=None, meta=None,
+               custom_filter=None) -> dict:
     global _qsv_ok
     (work / f"{name}.ass").write_text(ass, encoding="utf-8")
     (work / "f").mkdir()
     for f in config.FONTS_DIR.glob("*.ttf"):
         shutil.copyfile(f, work / "f" / f.name)
-    fc = _filter(layout, fg_h, face) + f"[v0]ass={name}.ass:fontsdir=f[v]"
+    fc = (custom_filter or _filter(layout, fg_h, face)) + f"[v0]ass={name}.ass:fontsdir=f[v]"
     base = ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.2f}", "-t", f"{end - start:.2f}", "-i", str(src),
             "-filter_complex", fc, "-map", "[v]", "-map", "0:a:0", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
             "-c:a", "aac", "-b:a", "160k", "-ar", "48000"]

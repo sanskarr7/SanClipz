@@ -396,9 +396,33 @@ def request_render(jid, cid, changes: dict):
         new["style"] = DEFAULTS["style"]
     if new.get("layout") not in render.LAYOUTS:
         new["layout"] = DEFAULTS["layout"]
+    if "region_mode" in changes:
+        mode = str(changes["region_mode"] or "auto")
+        if mode not in ("auto", "manual"):
+            raise ValueError("Choose automatic or manual region selection.")
+        new["region_mode"] = mode
+    if "regions" in changes:
+        new["regions"] = render.clean_regions(changes["regions"], int(job.get("width") or 0), int(job.get("height") or 0))
+    if new.get("region_mode") == "manual" and not any(r.get("enabled") and r.get("source") for r in new.get("regions", [])):
+        raise ValueError("Add and enable at least one region before using manual mode.")
     clip.update(new, status="queued")
     save(job)
     _q.put(("clip", jid, cid))
+
+
+def save_regions(jid, cid, regions, mode):
+    """Save the region editor's selections without starting an encode."""
+    if mode not in ("auto", "manual"):
+        raise ValueError("Choose automatic or manual region selection.")
+    job = _jobs[jid]
+    clip = next(c for c in job["clips"] if c["id"] == cid)
+    cleaned = render.clean_regions(regions, int(job.get("width") or 0), int(job.get("height") or 0))
+    if mode == "manual" and not any(r.get("enabled") and r.get("source") for r in cleaned):
+        raise ValueError("Add and enable at least one region before using manual mode.")
+    clip["regions"] = cleaned
+    clip["region_mode"] = mode
+    save(job)
+    return public(job)
 
 
 def clean_hashtags(v) -> list:

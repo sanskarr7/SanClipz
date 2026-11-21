@@ -613,6 +613,27 @@ dialog::backdrop{background:rgba(14,12,11,.42);animation:fadein .16s ease}
 .editor .panel{padding:22px;overflow:auto;display:flex;flex-direction:column;gap:14px}
 .editor h3{font-size:13px;font-weight:600;color:var(--dim);margin-top:6px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#regiondlg{width:min(1280px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto}
+.region-close{font-size:22px;line-height:1;width:32px;height:32px;padding:0;flex:0 0 auto}
+.region-ui{display:grid;grid-template-columns:minmax(280px,1fr) minmax(180px,.42fr) minmax(270px,.72fr);gap:14px;padding:18px}
+.region-box{border:1px solid var(--line);border-radius:var(--r);padding:12px;min-width:0}
+.region-box h3{font-size:13px;color:var(--brand-ink);margin-bottom:8px}
+.region-canvas-wrap{background:#17110E;border-radius:8px;display:grid;place-items:center;min-height:220px;overflow:hidden}
+.region-canvas-wrap.source{height:min(54vh,520px)}
+.region-canvas-wrap.output{height:min(54vh,520px)}
+.region-canvas-wrap canvas{display:block;max-width:100%;max-height:100%;width:auto;height:auto;touch-action:none;cursor:crosshair}
+.region-canvas-wrap.output canvas{height:100%;width:auto;max-width:100%}
+.region-row{display:grid;grid-template-columns:1fr auto auto auto;gap:5px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line)}
+.region-row.selected{background:var(--brand-soft)}
+.region-row input[type=text]{min-width:0;width:100%;padding:6px}
+.region-toolbar{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.region-toolbar [data-ract="tooltype"][data-type="gameplay"]{background:#e4f5fc;border-color:#83cbe8;color:#126284}
+.region-toolbar [data-ract="tooltype"][data-type="facecam"]{background:#fde8ed;border-color:#efa3b3;color:#9a3047}
+.region-confirm{background:var(--bad);border-color:var(--bad);color:#fff}
+.region-confirm:hover{background:#b92532;border-color:#b92532;color:#fff}
+.region-hint{font-size:12px;color:var(--dim);margin:8px 0}
+@media(max-width:900px){.region-ui{grid-template-columns:1fr 1fr}.region-box.list{grid-column:1/-1}}
+@media(max-width:620px){.region-ui{grid-template-columns:1fr}.region-box.list{grid-column:auto}.region-canvas-wrap.source,.region-canvas-wrap.output{height:38vh}}
 #toasts{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:8px;z-index:50}
 .toast{background:var(--frame);color:var(--frame-text);border:1px solid var(--frame-2);border-radius:var(--r);padding:12px 16px;max-width:380px;animation:rise .2s ease;display:flex;gap:10px;align-items:center;font-weight:500}
 .toast::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--brand);flex:none}
@@ -841,6 +862,7 @@ dialog[open]{animation:fadein .16s ease}
   </main>
 </div>
 <dialog id="clipdlg"></dialog>
+<dialog id="regiondlg"></dialog>
 <dialog id="formdlg"></dialog>
 <input type="file" id="file" accept="video/*" multiple hidden>
 <div id="toasts" role="status" aria-live="polite"></div>
@@ -2220,6 +2242,7 @@ function drawClipDlg(full) {
         <div class="job-head" style="margin:0"><div><span class="badge ${scoreCls(c.score)}" style="position:static">${c.judges ? "Words " + c.judges.words + (c.judges.reaction ? " · Reaction " + c.judges.reaction : "") : c.score ? "Score " + c.score : "Clipped by hand"}</span>
           <p class="sub" style="margin-top:8px">${esc(c.reason || "")}</p></div><button class="btn icon ghost" data-act="closedlg" aria-label="Close">${ic("x")}</button></div>
         <h3>On the video</h3>
+        <button class="btn" data-act="regions">Select video regions</button>
         <label class="f">Big text<input data-f="hook" value="${esc(c.hook)}"></label>
         <label class="sw"><input type="checkbox" data-f="captions" data-caption-toggle ${c.captions === false ? "" : "checked"}>Generate captions</label>
         <div class="two"><label class="f">Caption style<select data-f="style" data-caption-style ${c.captions === false ? "disabled" : ""}>${opts(S.status.styles, c.style)}</select></label>
@@ -2245,6 +2268,141 @@ function drawClipDlg(full) {
   D.sig = sig;
   put($("#dposts"), postPills(c));
 }
+const REGION_TYPES = {gameplay:"Gameplay", facecam:"Facecam", speaker:"Speaker", presentation:"Presentation / Slides", screen:"Screen / Desktop", custom:"Custom Region"};
+const REGION_COLORS = {gameplay:"#29b6f6", facecam:"#ff5f7a", speaker:"#ffd166", presentation:"#a78bfa", screen:"#50d890", custom:"#f59e0b"};
+const R = {jid:null,cid:null,regions:[],mode:"auto",selected:null,tool:null,edit:false,img:null,sw:0,sh:0,url:"",drag:null,video:null,frame:0,stopAt:0};
+const currentRegion = () => R.regions.find(x => x.id === R.selected);
+function regionDefaultOutput(i) { return i === 0 ? {x:0,y:0,w:1,h:1} : {x:.64,y:Math.min(.74,.66+(i-1)*.08),w:.34,h:.23}; }
+function addRegion(kind="custom") {
+  const i=R.regions.length, id="region-"+Math.random().toString(36).slice(2,11);
+  R.regions.push({id,name:REGION_TYPES[kind]||"Custom Region",type:kind,color:REGION_COLORS[kind]||REGION_COLORS.custom,
+    enabled:true,visible:true,source:null,output:regionDefaultOutput(i)});
+  R.selected=id; R.tool=id; R.edit=false; R.mode="manual"; drawRegionEditor();
+}
+function selectRegionTool(kind) {
+  let r=R.regions.find(x=>x.type===kind);
+  if(!r){ const i=R.regions.length,id="region-"+Math.random().toString(36).slice(2,11); r={id,name:REGION_TYPES[kind],type:kind,color:REGION_COLORS[kind],enabled:true,visible:true,source:null,output:regionDefaultOutput(i)}; R.regions.push(r); }
+  R.selected=r.id; R.tool=r.id; R.edit=false; R.mode="manual"; drawRegionEditor();
+}
+async function openRegions() {
+  const j=jobOf(D.jid),c=j?.clips.find(x=>x.id===D.cid); if(!j||!c)return;
+  R.jid=j.id;R.cid=c.id;R.regions=JSON.parse(JSON.stringify(c.regions||[]));R.mode=c.region_mode||"auto";
+  R.selected=R.regions[0]?.id||null;R.tool=null;R.edit=true;R.img=null;R.drag=null;R.video?.pause();R.video=null;
+  const dlg=$("#regiondlg");
+  dlg.innerHTML='<div style="padding:20px"><b>Loading original video frame…</b></div>';dlg.showModal();
+  try {
+    const res=await fetch(`/api/jobs/${encodeURIComponent(j.id)}/clips/${encodeURIComponent(c.id)}/frame?at=${encodeURIComponent(c.start)}`);
+    if(!res.ok)throw new Error((await res.json().catch(()=>({}))).detail||"Could not load the original video frame.");
+    R.sw=Number(res.headers.get("X-Source-Width"));R.sh=Number(res.headers.get("X-Source-Height"));
+    const frameBlob=await res.blob();R.url=await new Promise((ok,no)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result);reader.onerror=()=>no(new Error("The source frame could not be opened."));reader.readAsDataURL(frameBlob);});R.img=new Image();
+    await new Promise((ok,no)=>{R.img.onload=ok;R.img.onerror=()=>no(new Error("The source frame could not be opened."));R.img.src=R.url;});
+    drawRegionEditor();
+  } catch(e) { dlg.innerHTML=`<div class="dlg"><h2>Region selection</h2><p class="help">${esc(e.message)}</p><button class="btn" data-ract="close">Close</button></div>`; }
+}
+function regionOptions(value) { return Object.entries(REGION_TYPES).map(([k,v])=>`<option value="${k}" ${k===value?"selected":""}>${v}</option>`).join(""); }
+function regionInstruction() { return R.tool ? (currentRegion()?.type==="facecam"?"Drag to select the streamer's facecam area.":currentRegion()?.type==="gameplay"?"Drag to select the gameplay area.":`Drag to select the ${esc(currentRegion()?.name||"video")} area.`) : R.edit ? "Select a region, then drag it or use a handle to adjust it." : "Choose a selection type to draw a region."; }
+function drawRegionEditor() {
+  const dlg=$("#regiondlg"); if(!R.img)return;
+  const rows=R.regions.map(r=>`<div class="region-row ${R.selected===r.id?"selected":""}" data-rrow="${esc(r.id)}">
+      <button class="btn sm" data-ract="select" data-id="${esc(r.id)}" title="Select or edit region" style="border-left:4px solid ${esc(r.color)}">${esc(r.name||REGION_TYPES[r.type]||"Region")}</button>
+      <label title="Include in output"><input type="checkbox" data-rfield="enabled" data-id="${esc(r.id)}" ${r.enabled!==false?"checked":""}>Use</label>
+      <label title="Show selection outline"><input type="checkbox" data-rfield="visible" data-id="${esc(r.id)}" ${r.visible!==false?"checked":""}>Show</label>
+      <span><input type="color" value="${esc(r.color)}" data-rfield="color" data-id="${esc(r.id)}" aria-label="Border color"><button class="btn sm" data-ract="duplicate" data-id="${esc(r.id)}" title="Duplicate">＋</button> <button class="btn sm" data-ract="delete" data-id="${esc(r.id)}" title="Delete">×</button></span>
+      <input type="text" value="${esc(r.name)}" aria-label="Region name" data-rfield="name" data-id="${esc(r.id)}" maxlength="80">
+      <select data-rfield="type" data-id="${esc(r.id)}" aria-label="Region type">${regionOptions(r.type)}</select>
+    </div>`).join("");
+  dlg.innerHTML=`<div style="padding:15px 18px 0;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><div style="margin-right:auto"><b>Video region editor</b><div class="region-hint">Original ${R.sw} × ${R.sh} pixels · source selections are saved in original-video coordinates.</div></div>
+    <label class="f">Mode<select id="regionMode"><option value="auto" ${R.mode==="auto"?"selected":""}>Automatic</option><option value="manual" ${R.mode==="manual"?"selected":""}>Manual regions</option></select></label>
+    <label class="f">Composition<select id="regionPreset"><option value="custom">Custom arrangement</option><option value="full">Selected region full screen</option><option value="pip">Main + picture in picture</option><option value="split">Two-region split screen</option></select></label>
+    <button class="btn sm region-close" data-ract="close" title="Close video region editor" aria-label="Close video region editor">×</button>
+  </div><div class="region-ui">
+    <section class="region-box"><h3>Original video · source regions</h3><div class="region-canvas-wrap source"><canvas id="regionSource"></canvas></div>
+      <div class="region-toolbar"><button class="btn sm" data-ract="tooltype" data-type="gameplay">Select Gameplay Area</button><button class="btn sm" data-ract="tooltype" data-type="facecam">Select Facecam Area</button></div>
+      <div class="region-toolbar"><select id="newRegionType">${regionOptions("custom")}</select><button class="btn sm" data-ract="add">Add region</button><button class="btn sm" data-ract="edit">Edit Selection</button></div>
+      <p class="region-hint" id="regionInstruction">${regionInstruction()}</p><p class="region-hint" id="regionModeHint"></p><p class="region-hint" id="regionDimensions"></p>
+    </section>
+    <section class="region-box"><h3>9:16 output preview</h3><div class="region-canvas-wrap output"><canvas id="regionOutput" width="540" height="960"></canvas></div><div class="region-toolbar"><button class="btn sm" data-ract="play">▶ Play preview</button><button class="btn sm" data-ract="pause">Ⅱ Pause</button></div><p class="region-hint">Drag a region to move it. Drag its sides or corners to resize; playback shows the selected layout.</p></section>
+    <section class="region-box list"><h3>Regions (${R.regions.length})</h3><div>${rows||'<p class="region-hint">No regions yet. Select Gameplay or Facecam, or add a custom region.</p>'}</div>
+      <div class="region-toolbar"><button class="btn sm" data-ract="clear" data-type="gameplay">Clear Gameplay Selection</button><button class="btn sm" data-ract="clear" data-type="facecam">Clear Facecam Selection</button></div>
+      <div class="region-toolbar"><button class="btn sm" data-ract="reset">Reset All Selections</button><button class="btn sm region-confirm" data-ract="confirm">Confirm Selection</button></div>
+    </section>
+  </div>`;
+  const src=$("#regionSource");src.width=R.img.naturalWidth;src.height=R.img.naturalHeight;
+  const ctx=src.getContext("2d");ctx.drawImage(R.img,0,0);drawSourceRegions(ctx,src.width,src.height);drawOutputRegions();
+  const sel=currentRegion(),dims=sel?.source?`${sel.name}: x ${sel.source.x}, y ${sel.source.y}, width ${sel.source.w}, height ${sel.source.h} pixels`:sel?`${sel.name}: no source area selected yet`:"Select a region to see its dimensions.";
+  $("#regionDimensions").textContent=dims;updateRegionModeHint();$("#regionMode").addEventListener("change",e=>{R.mode=e.target.value;updateRegionModeHint();});
+  $("#regionSource").addEventListener("pointerdown",e=>regionPointerDown(e,"source"));
+  $("#regionSource").addEventListener("pointermove",e=>regionPointerMove(e,"source"));
+  $("#regionSource").addEventListener("pointerup",e=>regionPointerUp(e,"source"));
+  $("#regionSource").addEventListener("pointercancel",e=>regionPointerUp(e,"source"));
+  $("#regionOutput").addEventListener("pointerdown",e=>regionPointerDown(e,"output"));
+  $("#regionOutput").addEventListener("pointermove",e=>regionPointerMove(e,"output"));
+  $("#regionOutput").addEventListener("pointerup",e=>regionPointerUp(e,"output"));
+  $("#regionOutput").addEventListener("pointercancel",e=>regionPointerUp(e,"output"));
+  $("#regionPreset").addEventListener("change",e=>applyRegionPreset(e.target.value));
+}
+function updateRegionModeHint(){const h=$("#regionModeHint");if(h)h.textContent=R.mode==="manual"?"Manual mode is active. These selected regions will be used the next time you re-make the clip.":"Automatic mode is active. Saved region boxes will not affect the next render.";}
+function rectNorm(r,kind) { if(kind==="output")return {...r.output}; const s=r.source;if(!s)return null;return{x:s.x/R.sw,y:s.y/R.sh,w:s.w/R.sw,h:s.h/R.sh}; }
+function drawSourceRegions(ctx,w,h) {
+  for(const r of R.regions){const q=rectNorm(r,"source");if(!q||r.visible===false)continue;ctx.save();ctx.strokeStyle=r.color;ctx.lineWidth=R.selected===r.id?Math.max(3,w/400):Math.max(2,w/700);ctx.setLineDash(r.enabled===false?[8,6]:[]);ctx.strokeRect(q.x*w,q.y*h,q.w*w,q.h*h);ctx.fillStyle=r.color;ctx.font=`bold ${Math.max(14,w/65)}px sans-serif`;ctx.fillText(r.name||"Region",q.x*w+5,Math.max(15,q.y*h+Math.max(17,w/60)));if(R.selected===r.id)drawHandles(ctx,q,w,h);ctx.restore();}
+}
+function drawHandles(ctx,q,w,h){const s=Math.max(8,w/100),pts=[[q.x,q.y],[q.x+q.w,q.y],[q.x,q.y+q.h],[q.x+q.w,q.y+q.h],[q.x+q.w/2,q.y],[q.x+q.w/2,q.y+q.h],[q.x,q.y+q.h/2],[q.x+q.w,q.y+q.h/2]];for(const [x,y] of pts){ctx.fillStyle="#fff";ctx.fillRect(x*w-s/2,y*h-s/2,s,s);ctx.strokeStyle="#222";ctx.lineWidth=1;ctx.strokeRect(x*w-s/2,y*h-s/2,s,s);}}
+function resizeHandle(px,py){const l=px<.16,r=px>.84,t=py<.16,b=py>.84;if(t&&l)return"nw";if(t&&r)return"ne";if(b&&l)return"sw";if(b&&r)return"se";if(t)return"n";if(b)return"s";if(l)return"w";if(r)return"e";return"move";}
+function drawOutputRegions() {
+  const cv=$("#regionOutput"),ctx=cv.getContext("2d");ctx.fillStyle="#000";ctx.fillRect(0,0,cv.width,cv.height);
+  for(const r of R.regions){const s=r.source,o=r.output;if(!s||r.enabled===false)continue;const frame=R.video&&!R.video.paused?R.video:R.img,fw=frame.videoWidth||R.img.naturalWidth,fh=frame.videoHeight||R.img.naturalHeight,sx=s.x/R.sw*fw,sy=s.y/R.sh*fh,sw=s.w/R.sw*fw,sh=s.h/R.sh*fh,dx=o.x*cv.width,dy=o.y*cv.height,dw=o.w*cv.width,dh=o.h*cv.height;
+    const scale=Math.max(dw/sw,dh/sh),fitW=sw*scale,fitH=sh*scale;ctx.save();ctx.beginPath();ctx.rect(dx,dy,dw,dh);ctx.clip();ctx.drawImage(R.img,sx,sy,sw,sh,dx+(dw-fitW)/2,dy+(dh-fitH)/2,fitW,fitH);ctx.restore();
+    if(r.visible!==false||R.selected===r.id){ctx.strokeStyle=r.color;ctx.lineWidth=R.selected===r.id?3:2;ctx.strokeRect(dx,dy,dw,dh);if(R.selected===r.id)drawHandles(ctx,o,cv.width,cv.height);}
+  }
+}
+function regionPointerDown(e,kind){const c=e.currentTarget,r=currentRegion();if(!r)return;const box=c.getBoundingClientRect(),u=Math.max(0,Math.min(1,(e.clientX-box.left)/box.width)),v=Math.max(0,Math.min(1,(e.clientY-box.top)/box.height)),q=rectNorm(r,kind);let act="draw";
+  if(kind==="output"){
+    if(!q||u<q.x||u>q.x+q.w||v<q.y||v>q.y+q.h)return;
+    act=resizeHandle((u-q.x)/q.w,(v-q.y)/q.h);
+  } else if(R.tool)act="draw";
+  else if(R.edit&&q&&u>=q.x&&u<=q.x+q.w&&v>=q.y&&v<=q.y+q.h)act=resizeHandle((u-q.x)/q.w,(v-q.y)/q.h);
+  else return;
+  R.mode="manual";const mode=$("#regionMode");if(mode)mode.value="manual";updateRegionModeHint();R.drag={kind,act,id:r.id,u,v,initial:q||{x:u,y:v,w:0,h:0}};c.setPointerCapture(e.pointerId);e.preventDefault();
+}
+function regionPointerMove(e,kind){if(!R.drag||R.drag.kind!==kind)return;const c=e.currentTarget,box=c.getBoundingClientRect(),u=Math.max(0,Math.min(1,(e.clientX-box.left)/box.width)),v=Math.max(0,Math.min(1,(e.clientY-box.top)/box.height)),d=R.drag,q=d.initial;let x=q.x,y=q.y,w=q.w,h=q.h,dx=u-d.u,dy=v-d.v;
+  if(d.act==="draw"){x=Math.min(d.u,u);y=Math.min(d.v,v);w=Math.abs(dx);h=Math.abs(dy);}else if(d.act==="move"){x=Math.max(0,Math.min(1-q.w,q.x+dx));y=Math.max(0,Math.min(1-q.h,q.y+dy));}else{if(d.act.includes("w")){x=Math.max(0,Math.min(q.x+q.w-.005,q.x+dx));w=q.x+q.w-x;}if(d.act.includes("e"))w=Math.max(.005,Math.min(1-q.x,q.w+dx));if(d.act.includes("n")){y=Math.max(0,Math.min(q.y+q.h-.005,q.y+dy));h=q.y+q.h-y;}if(d.act.includes("s"))h=Math.max(.005,Math.min(1-q.y,q.h+dy));}
+  const r=R.regions.find(z=>z.id===d.id);if(!r)return;if(kind==="source"){const sx=Math.max(0,Math.min(R.sw-1,Math.round(x*R.sw))),sy=Math.max(0,Math.min(R.sh-1,Math.round(y*R.sh))),ex=Math.max(sx+1,Math.min(R.sw,Math.round((x+w)*R.sw))),ey=Math.max(sy+1,Math.min(R.sh,Math.round((y+h)*R.sh)));r.source={x:sx,y:sy,w:ex-sx,h:ey-sy};}else r.output={x,y,w,h};
+  renderRegionCanvases();const dim=$("#regionDimensions");if(dim&&r.source)dim.textContent=`${r.name}: x ${r.source.x}, y ${r.source.y}, width ${r.source.w}, height ${r.source.h} pixels`;
+}
+function regionPointerUp(e,kind){if(R.drag?.kind!==kind)return;R.drag=null;if(kind==="source"){R.tool=null;R.edit=true;const hint=$("#regionInstruction");if(hint)hint.textContent="Selection updated. Use Edit Selection to move or resize it, or select another region.";} }
+function renderRegionCanvases(){const c=$("#regionSource");if(!c)return;const x=c.getContext("2d");x.drawImage(R.img,0,0);drawSourceRegions(x,c.width,c.height);drawOutputRegions();if(R.video&&!R.video.paused)R.frame=requestAnimationFrame(renderRegionCanvases);}
+function applyRegionPreset(p){const chosen=currentRegion();if(p==="full"&&chosen)chosen.output={x:0,y:0,w:1,h:1};if(p==="pip"&&R.regions.length){R.regions[0].output={x:0,y:0,w:1,h:1};if(R.regions[1])R.regions[1].output={x:.64,y:.70,w:.34,h:.22};}if(p==="split"&&R.regions.length>1){R.regions[0].output={x:0,y:0,w:1,h:.5};R.regions[1].output={x:0,y:.5,w:1,h:.5};}if(p!=="custom"){R.mode="manual";$("#regionMode").value="manual";updateRegionModeHint();}renderRegionCanvases();}
+$("#regiondlg").addEventListener("click",async e=>{const b=e.target.closest("[data-ract]");if(!b)return;e.preventDefault();e.stopPropagation();const a=b.dataset.ract,id=b.dataset.id,r=R.regions.find(x=>x.id===id);
+  if(a==="tooltype")return selectRegionTool(b.dataset.type);
+  if(a==="play"){
+    if(!R.video){R.video=document.createElement("video");R.video.src="/api/jobs/"+encodeURIComponent(R.jid)+"/clips/"+encodeURIComponent(R.cid)+"/preview";R.video.muted=true;R.video.playsInline=true;const c=jobOf(R.jid)?.clips.find(x=>x.id===R.cid),offset=Number(c?.src_offset||0);R.stopAt=Math.max(0,Number(c?.end||0)-offset);R.video.addEventListener("timeupdate",()=>{if(R.stopAt>0&&R.video.currentTime>=R.stopAt){R.video.pause();R.video.currentTime=Math.max(0,Number(c?.start||0)-offset);cancelAnimationFrame(R.frame);renderRegionCanvases();}});}
+    try{if(R.video.readyState<1)await new Promise((resolve,reject)=>{R.video.addEventListener("loadedmetadata",resolve,{once:true});R.video.addEventListener("error",()=>reject(new Error("The source video could not be loaded.")),{once:true});});const c=jobOf(R.jid)?.clips.find(x=>x.id===R.cid),offset=Number(c?.src_offset||0),start=Math.max(0,Number(c?.start||0)-offset);if(Math.abs(R.video.currentTime-start)>.25)await new Promise(resolve=>{R.video.addEventListener("seeked",resolve,{once:true});R.video.currentTime=start;});await R.video.play();renderRegionCanvases();b.textContent="▶ Playing preview";}catch(err){toast("Could not play preview: "+err.message,"bad");}return;
+  }
+  if(a==="pause"){R.video?.pause();cancelAnimationFrame(R.frame);renderRegionCanvases();return;}
+  if(a==="add")return addRegion($("#newRegionType").value);
+  if(a==="edit"){R.tool=null;R.edit=true;drawRegionEditor();return;}
+  if(a==="select"){R.selected=id;R.tool=null;R.edit=true;drawRegionEditor();return;}
+  if(a==="duplicate"&&r){const copy=JSON.parse(JSON.stringify(r));copy.id="region-"+Math.random().toString(36).slice(2,11);copy.name=(r.name||"Region")+" copy";copy.output={x:Math.min(.7,r.output.x+.04),y:Math.min(.8,r.output.y+.04),w:r.output.w,h:r.output.h};R.regions.push(copy);R.selected=copy.id;drawRegionEditor();return;}
+  if(a==="delete"){R.regions=R.regions.filter(x=>x.id!==id);if(R.selected===id)R.selected=R.regions[0]?.id||null;R.tool=null;drawRegionEditor();return;}
+  if(a==="clear"){const type=b.dataset.type;R.regions.filter(x=>x.type===type).forEach(x=>x.source=null);R.tool=null;drawRegionEditor();return;}
+  if(a==="reset"){R.regions=[];R.selected=null;R.tool=null;R.mode="auto";drawRegionEditor();return;}
+  if(a==="confirm"){
+    b.disabled=true;
+    try {
+      const saved=await send(`/api/jobs/${encodeURIComponent(R.jid)}/clips/${encodeURIComponent(R.cid)}/regions`,{regions:R.regions,mode:R.mode},"PUT");
+      const index=S.jobs.findIndex(j=>j.id===saved.id);
+      if(index>=0)S.jobs[index]=saved;
+      render();
+      toast(R.mode==="manual"?"Manual regions saved. Choose Save and re-make clip to use them.":"Regions saved in Automatic mode; the boxes will not affect this clip.","ok");
+      $("#regiondlg").close();
+    } catch(err) {
+      toast(`Could not save regions: ${err.message}`,"bad");
+    } finally { b.disabled=false; }
+  }
+  if(a==="close")$("#regiondlg").close();
+});
+$("#regiondlg").addEventListener("change",e=>{const f=e.target.dataset.rfield;if(!f)return;const r=R.regions.find(x=>x.id===e.target.dataset.id);if(!r)return;if(f==="enabled"||f==="visible")r[f]=e.target.checked;else if(f==="name")r.name=e.target.value.slice(0,80);else if(f==="color")r.color=e.target.value;else if(f==="type"){r.type=e.target.value;r.color=REGION_COLORS[r.type];}drawRegionEditor();});
+$("#regiondlg").addEventListener("close",()=>{R.url="";R.video?.pause();R.video=null;cancelAnimationFrame(R.frame);});
 function postText() {   // the post text as it is in the clip editor right now
   const v = k => $(`#clipdlg [data-f="${k}"]`).value;
   return {title: v("title"), description: v("description"), hashtags: v("hashtags").split(/\s+/).map(h => h.replace(/^#+/, "")).filter(Boolean)};
@@ -2402,6 +2560,7 @@ document.addEventListener("click", async e => {
     if (a === "addmore") { const u = $("#url"); return u && !u.value ? (u.focus(), toast("Paste another link, or drop a file anywhere on the box.")) : $("#file").click(); }
     if (a === "closedlg") return $("#clipdlg").close();
     if (a === "openclip") return openClip(d.j, d.c);
+    if (a === "regions") return openRegions();
     if (a === "newcreator") {
       const dlg = $("#formdlg");
       dlg.innerHTML = `<form method="dialog" class="dlg"><h2>New creator</h2><p class="help">Each creator gets their own workspace, folder, settings and accounts.</p>

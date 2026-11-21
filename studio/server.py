@@ -1013,6 +1013,77 @@ def _clip_or_404(jid: str, cid: str):
     return job, clip
 
 
+@app.get("/api/jobs/{jid}/clips/{cid}/frame")
+def clip_source_frame(jid: str, cid: str, at: float | None = None):
+    """Return a small original-source frame for the marquee editor, with original dimensions in headers."""
+    import math
+    import tempfile
+
+    job, clip = _clip_or_404(jid, cid)
+    if at is not None and not math.isfinite(at):
+        raise HTTPException(400, "That frame time is not valid.")
+    source = Path(clip.get("src") or job.get("source_path") or "")
+    offset = float(clip.get("src_offset") or 0) if clip.get("src") else 0.0
+    wanted = float(at if at is not None else clip.get("start", 0))
+    if clip.get("src"):
+        wanted -= offset
+    if not source.is_file():
+        remote = (job.get("source") or {}).get("url") if (job.get("source") or {}).get("type") == "url" else ""
+        if not remote:
+            raise HTTPException(409, "The original video is no longer available for region selection.")
+        start = max(0.0, float(at if at is not None else clip.get("start", 0)))
+        with tempfile.TemporaryDirectory(prefix="pk-frame-", dir=config.TMP_DIR) as work:
+            try:
+                source = media.download_section(remote, Path(work), "source", start, start + 2,
+                                                int((job.get("options") or {}).get("quality", 720)), exact=True)
+                meta = media.probe(source)
+                image = Path(work) / "frame.jpg"
+                media.run(["ffmpeg", "-y", "-v", "error", "-ss", "0", "-i", str(source), "-frames:v", "1",
+                           "-vf", "scale=1280:-2", "-q:v", "4", str(image)])
+                if not image.is_file():
+                    raise RuntimeError("No video frame was produced.")
+                return Response(image.read_bytes(), media_type="image/jpeg", headers={
+                    "X-Source-Width": str(meta["width"]), "X-Source-Height": str(meta["height"]),
+                    "Cache-Control": "private, no-store"})
+            except Exception as e:  # noqa: BLE001
+                raise HTTPException(503, f"Could not load the original video frame: {safe.friendly(e, 200)}") from e
+    try:
+        meta = media.probe(source)
+        wanted = max(0.0, min(wanted, max(0.0, meta["duration"] - 0.05)))
+        with tempfile.TemporaryDirectory(prefix="pk-frame-", dir=config.TMP_DIR) as work:
+            image = Path(work) / "frame.jpg"
+            media.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{wanted:.3f}", "-i", str(source), "-frames:v", "1",
+                       "-vf", "scale=1280:-2", "-q:v", "4", str(image)])
+            if not image.is_file():
+                raise RuntimeError("No video frame was produced.")
+            return Response(image.read_bytes(), media_type="image/jpeg", headers={
+                "X-Source-Width": str(meta["width"]), "X-Source-Height": str(meta["height"]),
+                "Cache-Control": "private, no-store"})
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(503, f"Could not load the original video frame: {safe.friendly(e, 200)}") from e
+
+
+@app.get("/api/jobs/{jid}/clips/{cid}/preview")
+def clip_source_preview(jid: str, cid: str):
+    """Stream the local source video for playback in the region editor."""
+    job, clip = _clip_or_404(jid, cid)
+    source = Path(clip.get("src") or job.get("source_path") or "")
+    if not source.is_file():
+        raise HTTPException(409, "The original video is not available for playback preview.")
+    return FileResponse(source, media_type="video/mp4", headers={"Cache-Control": "private, no-store"})
+
+
+@app.put("/api/jobs/{jid}/clips/{cid}/regions")
+def save_clip_regions(jid: str, cid: str, body: dict = Body(...)):
+    job, _clip = _clip_or_404(jid, cid)
+    if job["status"] in ("queued", "running"):
+        raise HTTPException(409, "Wait until this video has finished before editing regions.")
+    try:
+        return jobs.save_regions(jid, cid, body.get("regions", []), str(body.get("mode") or "auto"))
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+
+
 @app.put("/api/jobs/{jid}/clips/{cid}/text")
 def clip_text(jid: str, cid: str, body: dict = Body(...)):
     """Save a clip's title, description and hashtags. The video is not made again."""
