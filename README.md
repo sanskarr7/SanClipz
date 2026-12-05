@@ -7,6 +7,10 @@ Paste a YouTube, Twitch or Kick link (or upload a file) and SanClipz finds the m
 9:16, adds word-by-word captions and a hook, and can post them to your connected accounts. It can also record a
 creator's live stream and clip the highlights while the stream is still running.
 
+## Upstream project and license
+
+SanClipz builds on [PeakCut](https://github.com/haziqahmedqasmi/PeakCut), originally released as open source by **Haziq Qasmi** and contributors under the [MIT License](LICENSE). The open-source release provided the core clipping workflow. SanClipz adds a manual video region editor with custom framing, picture-in-picture, and a two-region split view.
+
 ## What it does
 
 - **Clips from any video.** Transcribes the audio, asks an AI which moments would hold a stranger's attention, and
